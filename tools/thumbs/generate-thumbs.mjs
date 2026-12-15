@@ -9,9 +9,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const MODEL_NAME = String(process.argv[2] || "Mendoza").trim();
+const taburetOnly = process.argv.includes("--taburet");
 const MODELS_DIR = path.resolve(__dirname, `../../public/models/${MODEL_NAME}`);
 const OUT_DIR = path.resolve(__dirname, `../../public/thumbs/${MODEL_NAME}`);
-const PORT = 4173;
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
@@ -29,11 +29,18 @@ const server = http.createServer((req, res) => {
   return serveHandler(req, res, { public: publicRoot });
 });
 
-server.listen(PORT, async () => {
+server.listen(0, "127.0.0.1", async () => {
+  let browser;
+  try {
+  const { port: PORT } = server.address();
   console.log(`Server on http://localhost:${PORT}`);
   console.log(`Model: ${MODEL_NAME}`);
 
-  const browser = await puppeteer.launch({ headless: "new" });
+  browser = await puppeteer.launch({
+    headless: true,
+    executablePath: process.env.THUMB_BROWSER || undefined,
+    args: ["--enable-unsafe-swiftshader"],
+  });
   const page = await browser.newPage();
 
   page.on("console", (msg) => console.log("[browser]", msg.type(), msg.text()));
@@ -41,10 +48,11 @@ server.listen(PORT, async () => {
   page.on("requestfailed", (req) => console.log("[requestfailed]", req.url(), req.failure()?.errorText));
 
   await page.setViewport({ width: 512, height: 512, deviceScaleFactor: 1 });
-  await page.goto(`http://localhost:${PORT}/thumbgen/`, { waitUntil: "load" });
+  await page.goto(`http://127.0.0.1:${PORT}/thumbgen/`, { waitUntil: "load" });
   await page.waitForFunction(() => typeof window.__renderThumb === "function", { timeout: 30000 });
 
-  const files = fs.readdirSync(MODELS_DIR).filter((f) => f.toLowerCase().endsWith(".glb")).sort();
+  const files = taburetOnly ? [`${MODEL_NAME}_taburet.glb`] :
+    fs.readdirSync(MODELS_DIR).filter((f) => f.toLowerCase().endsWith(".glb")).sort();
 
   for (const file of files) {
     const glbUrl = `/models/${MODEL_NAME}/${file}`;
@@ -60,7 +68,12 @@ server.listen(PORT, async () => {
     fs.writeFileSync(outPng, Buffer.from(base64, "base64"));
   }
 
-  await browser.close();
-  server.close();
   console.log("DONE");
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  } finally {
+    await browser?.close();
+    server.close();
+  }
 });

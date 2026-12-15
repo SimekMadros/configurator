@@ -1,11 +1,14 @@
-﻿import * as THREE from "three";
+import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { cameraGlide, cameraPathBlocked, cameraRoute, clearCameraPosition, insideCameraBox, layoutRebase, raiseObstructedModuleView, slideCamera } from "./furnitureCamera.js";
 import {
   modulesCatalog,
   moduleVariantIds,
   getCatalog,
   getModulePrice,
+  getTaburetPriceInfo,
   formatCzk,
   bboxSizeCmFromThreeSize,
   FABRICS,
@@ -19,6 +22,30 @@ import {
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { getVariantIdsForSofa, normalizeSofaKey } from "./catalogue.js";
 import { FABRIC_SWATCH_COLORS } from "./fabricSwatchColors.generated.js";
+import { bindTaburetDialog, createTaburetController, getTaburetModel } from "./taburets.js";
+import { bindTaburetEditor } from "./taburetEditor.js";
+import { bindRepeatingButtons } from "./repeatingButtons.js";
+
+let taburetEditor = null;
+
+const taburets = createTaburetController({
+  getScene: () => scene,
+  getModules: () => activeModules,
+  getFrontOrientation: () => window.__getPlanRenderOrientation?.() || "front",
+  loadModel: url => loadGLBCached(url),
+  applyMaterials: (root, finish) => {
+    applyDefaultMaterials(root);
+    if (!finish.wood) return;
+    const textures = _getWoodTexSet("wood_buk_prirodni");
+    root.traverse(object => {
+      if (!object.isMesh || !object.visible || !isLegMeshName(object.name)) return;
+      object.material.map = textures.map;
+      object.material.normalMap = textures.normalMap;
+      object.material.roughnessMap = textures.roughnessMap;
+      object.material.needsUpdate = true;
+    });
+  },
+});
 
 const LOCAL_ASSET_ROOTS = ["/images/", "/textures/", "/models/", "/thumbs/", "/thumbs-webp/", "/sw.js"];
 
@@ -555,7 +582,7 @@ async function handleStepClick(targetStep, originBarSelector) {
   // kdyĹľ odchĂˇzĂ­m z kroku 2 do jinĂ©ho kroku v topbaru,
   // nejdĹ™Ă­v spusĹĄ canonical rebuild flow stejnÄ› jako na "PokraÄŤovat"
   if (appState.step === 2 && targetStep >= 3) {
-    await runCanonicalRebuildBeforeLeavingStep2(targetStep);
+    if (!await runCanonicalRebuildBeforeLeavingStep2(targetStep)) return;
 
     // kdyĹľ jdu do 3+, chci mĂ­t aspoĹ odemÄŤenĂ˝ krok 3
     unlockStep(3);
@@ -667,6 +694,11 @@ function updateStep2ContinueUI() {
     document.getElementById("viewConfigurator")?.classList.contains("activeView");
 
   const shouldShow = isConfigurator && appState.step === 2;
+  const taburetButton = document.getElementById("btnAddTaburet");
+  if (taburetButton) taburetButton.hidden = !shouldShow || !getTaburetModel(appState.model);
+  const taburetDialog = document.getElementById("taburetDialog");
+  if (taburetButton?.hidden && taburetDialog?.open) taburetDialog.close();
+  if (!shouldShow) taburetEditor?.deactivate();
 
   // show/hide
   btn.classList.toggle("hidden", !shouldShow);
@@ -864,15 +896,7 @@ function getConfiguredModulePrice(
 }
 
 function getConfiguredTotalPrice() {
-  let total = 0;
-
-  for (const rec of activeModules || []) {
-    if (!rec?.name) continue;
-    const upgradeKey = getUpgradeKeyForRec(rec);
-    total += getSummaryPriceForRecSafe(rec, getAppliedFabricPriceGroup(), upgradeKey);
-  }
-
-  return total;
+  return calcTotalPriceForFabricGroup(getAppliedFabricPriceGroup());
 }
 
 function getAssemblyTypeLabel() {
@@ -2158,21 +2182,23 @@ function getCameraFitDistanceForBox(box, direction, aspect, padding = 1.16) {
 }
 
 function captureRecapSofaImage(options = {}) {
-  let restoreState = null;
+  let previousState = null;
+  let rendered = null;
+  let encoded = null;
+  let outputPass = null;
 
   try {
     if (!renderer?.domElement || !camera || !scene || !activeModules?.length) return "";
 
-    restoreState = {
-      size: renderer.getSize(new THREE.Vector2()),
-      pixelRatio: renderer.getPixelRatio(),
-      sceneBackground: scene.background?.clone?.() || scene.background || null,
+    previousState = {
+      target: renderer.getRenderTarget(),
+      sceneBackground: scene.background,
       clearColor: renderer.getClearColor(new THREE.Color()),
       clearAlpha: renderer.getClearAlpha(),
     };
 
     const box = new THREE.Box3();
-    activeModules.forEach((rec) => {
+    [...activeModules, ...taburets.records].forEach((rec) => {
       if (!rec?.mesh) return;
       rec.mesh.updateWorldMatrix?.(true, true);
       box.expandByObject(rec.mesh);
@@ -2195,14 +2221,38 @@ function captureRecapSofaImage(options = {}) {
       }
     );
 
-    renderer.setPixelRatio(1);
-    renderer.setSize(captureSize.width, captureSize.height, false);
+    const { width, height } = captureSize;
+    const gl = renderer.getContext();
+    const floatColor = renderer.extensions.has("EXT_color_buffer_float");
+    const availableSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, floatColor ? gl.RGBA16F : gl.RGBA8, gl.SAMPLES);
+    const samples = availableSamples.find(count => count <= 4) || 0;
+    rendered = new THREE.WebGLRenderTarget(width, height, {
+      type: floatColor ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      samples,
+    });
+    encoded = new THREE.WebGLRenderTarget(width, height, { depthBuffer: false });
+    outputPass = new OutputPass();
     renderer.setClearColor(captureBackground, 1);
     scene.background = captureBackground;
 
+    renderer.setRenderTarget(rendered);
     renderer.render(scene, recapCamera);
+    outputPass.render(renderer, encoded, rendered);
 
-    const dataUrl = renderer.domElement.toDataURL(
+    const pixels = new Uint8Array(width * height * 4);
+    renderer.readRenderTargetPixels(encoded, 0, 0, width, height, pixels);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    const image = context.createImageData(width, height);
+    const stride = width * 4;
+    for (let row = 0; row < height; row++) {
+      const source = (height - 1 - row) * stride;
+      image.data.set(pixels.subarray(source, source + stride), row * stride);
+    }
+    context.putImageData(image, 0, 0);
+    const dataUrl = canvas.toDataURL(
       options.mimeType || "image/png",
       options.quality
     );
@@ -2212,14 +2262,14 @@ function captureRecapSofaImage(options = {}) {
     console.warn("Recap image capture failed:", e);
     return "";
   } finally {
-    if (restoreState) {
-      renderer.setPixelRatio(restoreState.pixelRatio);
-      renderer.setSize(restoreState.size.x, restoreState.size.y, false);
-      renderer.setClearColor(restoreState.clearColor, restoreState.clearAlpha);
-      scene.background = restoreState.sceneBackground;
-      camera.updateProjectionMatrix?.();
-      controls?.update?.();
+    if (previousState) {
+      renderer.setRenderTarget(previousState.target);
+      renderer.setClearColor(previousState.clearColor, previousState.clearAlpha);
+      scene.background = previousState.sceneBackground;
     }
+    outputPass?.dispose();
+    encoded?.dispose();
+    rendered?.dispose();
   }
 }
 
@@ -2822,11 +2872,11 @@ function getRecapAssemblyPartRows() {
 }
 
 function getRecapAssemblyRows() {
-  const rows = getRecapAssemblyPartRows();
+  const rows = [...getRecapAssemblyPartRows(), ...getTaburetRecapRows()];
 
   if (rows.length && getDiscountPercent() > 0) {
     rows.push({
-      label: `Ceny modulů jsou uvedené po slevě ${getDiscountPercent()} %.`,
+      label: `Ceny položek jsou uvedené po slevě ${getDiscountPercent()} %.`,
       value: "",
       className: "is-assembly-note",
     });
@@ -2835,8 +2885,21 @@ function getRecapAssemblyRows() {
   return rows;
 }
 
+function getTaburetRecapRows() {
+  const group = getAppliedFabricPriceGroup();
+  return taburets.records.map(record => {
+    const { width, depth, model } = record;
+    const { code, name, price } = getTaburetPriceInfo(model, record, group);
+    return {
+      label: `${code} · ${name} ${width} × ${depth} cm`,
+      value: formatCzk(getDiscountedAmount(price).final),
+      className: "is-part",
+    };
+  });
+}
+
 function getRecapAssemblyText(separator = " - ") {
-  return getRecapAssemblyPartRows()
+  return [...getRecapAssemblyPartRows(), ...getTaburetRecapRows()]
     .map((row) => row.label)
     .filter(Boolean)
     .join(separator);
@@ -4942,11 +5005,17 @@ function calcTotalPriceForFabricGroup(fabricGroup) {
   let total = 0;
 
   for (const rec of activeModules || []) {
+    if (!rec?.name) continue;
     const upgradeKey = getUpgradeKeyForRec(rec);
     total += getSummaryPriceForRecSafe(rec, fabricGroup, upgradeKey);
   }
 
-  return total;
+  return total + getTaburetsTotal(taburets.records, appState.model, fabricGroup);
+}
+
+function getTaburetsTotal(records, model, fabricGroup) {
+  return (records || []).reduce((total, record) => total +
+    (getTaburetPriceInfo(record?.model || model, record, fabricGroup)?.price || 0), 0);
 }
 
 function getAppliedFabricTabKey() {
@@ -5205,11 +5274,12 @@ let canonicalRebuildInFlight = false;
 let suppressPlanAnalysisDuringCanonicalRebuild = false;
 
 async function runCanonicalRebuildBeforeLeavingStep2(nextStep) {
-  if (canonicalRebuildInFlight) return true;
+  if (canonicalRebuildInFlight) return false;
 
   canonicalRebuildInFlight = true;
 
   try {
+    taburetEditor?.close();
     // VĹ˝DY ber ÄŤerstvou analĂ˝zu aktuĂˇlnĂ­ scĂ©ny.
     // pendingCanonicalAnalysis mĹŻĹľe bĂ˝t stale po editaci ve kroku 2
     // a pak se rebuild rozhoduje podle starĂ©ho layoutu.
@@ -5238,7 +5308,7 @@ async function runCanonicalRebuildBeforeLeavingStep2(nextStep) {
       );
 
       if (descriptor.length) {
-        const ok = await rebuildSceneFromCanonicalDescriptor(descriptor, snapshot);
+        const ok = await rebuildSceneFromCanonicalDescriptor(descriptor, analysis.orientation);
         if (!ok) {
           console.warn("Canonical rebuild failed, continuing with existing layout.");
         }
@@ -9595,16 +9665,39 @@ function buildCanonicalDescriptorFromAnalysis(analysis, snapshot) {
   return descriptor;
 }
 
-async function rebuildSceneFromCanonicalDescriptor(descriptor, snapshot) {
+function getCanonicalLayoutGeometry() {
+  const bounds = new THREE.Box3();
+  const parts = [];
+  for (const record of activeModules) {
+    const { mesh } = record;
+    if (!mesh) continue;
+    const box = getSnapBox(mesh);
+    if (box.isEmpty()) continue;
+    bounds.union(box);
+    const front = /_roh(?:_|$)/i.test(getRecVariantId(record))
+      ? null
+      : new THREE.Vector3(0, 0, 1).applyQuaternion(mesh.getWorldQuaternion(new THREE.Quaternion()));
+    parts.push({ box, front });
+  }
+  return { center: bounds.getCenter(new THREE.Vector3()).setY(0), parts };
+}
+
+async function rebuildSceneFromCanonicalDescriptor(descriptor, previousOrientation) {
   if (!Array.isArray(descriptor) || !descriptor.length) return false;
 
+  const previousLayout = getCanonicalLayoutGeometry();
+  const originalView = {
+    position: camera.position.clone(),
+    target: controls.target.clone(),
+    pinned: cameraPinned,
+  };
   loadingBegin(10, "Srovnávám sestavu…");
 
   try {
 
     suppressPlanAnalysisDuringCanonicalRebuild = true;
 
-    clearSceneForPreset();
+    clearSceneForPreset({ preserveTaburets: true });
     cameraPinned = false;
 
     const createdMeshes = [];
@@ -9669,8 +9762,14 @@ async function rebuildSceneFromCanonicalDescriptor(descriptor, snapshot) {
       console.warn("Reapply fabric/paspule after canonical rebuild failed:", e);
     }
 
-    recomputeCameraFit();
-    snapCameraToAutoGoal?.();
+    const orientation = window.__getPlanRenderOrientation?.() || "front";
+    const { matrix, quarterTurns } = layoutRebase(previousLayout, getCanonicalLayoutGeometry(), previousOrientation, orientation);
+    taburets.rebasePlacements(matrix, quarterTurns);
+    camGoalPos.copy(originalView.position.applyMatrix4(matrix));
+    camGoalTarget.copy(originalView.target.applyMatrix4(matrix));
+    snapCameraToAutoGoal();
+    cameraPinned = originalView.pinned;
+    storeUserViewDir();
     scheduleSummaryRecalc();
     refreshStepValidityAfterCompositionChange();
     window.__refreshSofaPlanEverywhere?.();
@@ -10054,7 +10153,8 @@ function renderExtrasModuleList() {
         lockToModuleFront: true,
         frontTiltY: 0.22,
         targetYOffset: 0.25,
-        distanceMul: 2.25
+        distanceMul: 2.25,
+        raiseAboveNeighbors: true,
       });
     } catch (e) {}
   };
@@ -13326,6 +13426,7 @@ function bindLegsEquipmentUI() {
 
   function applyLegsToScene(legCode) {
     selectedLegs = legCode;
+    for (const record of taburets.records) record.setLegs(legCode);
 
     for (const rec of activeModules) {
       if (!rec?.mesh) continue;
@@ -16648,6 +16749,8 @@ function bindSofaDimsUI() {
     }
 
     window.__sofaDimsLayoutKey = layoutKey;
+    if (wrap.dataset.layoutKey === layoutKey && wrap.firstElementChild) return;
+    wrap.dataset.layoutKey = layoutKey;
 
     const ctaHtml = branchCount >= 4 ? `
       <div class="dimsCustomAllWrap">
@@ -18178,12 +18281,10 @@ function bindSofaDimsUI() {
   // =========================
   if (!wrap.dataset.bound) {
     // KlikĂˇnĂ­ +/-
-    wrap.addEventListener("click", (e) => {
-      const btn = e.target.closest(".dimsBtn");
-      if (!btn) return;
-
-      const row = e.target.closest(".dimsRow");
+    bindRepeatingButtons(wrap, ".dimsBtn", (btn, repeating) => {
+      const row = btn.closest(".dimsRow");
       if (!row) return;
+      if (repeating && document.getElementById("depthSurchargeModal")) return;
 
       const dim = row.getAttribute("data-dim");
       const step = btn.getAttribute("data-step") === "+1" ? 1 : -1;
@@ -18192,22 +18293,23 @@ function bindSofaDimsUI() {
       const current = Number(window.__sofaDims[dim] || 0);
 
       if (step > 0 && Number.isFinite(max) && current >= max) {
-        showDimensionModuleChangeModal("larger");
+        if (!repeating) showDimensionModuleChangeModal("larger");
         return;
       }
 
       if (step < 0 && Number.isFinite(min) && current <= min) {
-        showDimensionModuleChangeModal("smaller");
+        if (!repeating) showDimensionModuleChangeModal("smaller");
         return;
       }
 
       const next = current + step;
 
-      setDimValueWithRules(dim, next, min, max, { showWarning: true });
+      const value = setDimValueWithRules(dim, next, min, max, { showWarning: true });
       render();
       redrawPlan();
       try { updateSummaryUI(); } catch (e) {}
       try { scheduleSummaryRecalc(); } catch (e) {}
+      return min < value && value < max && !document.getElementById("depthSurchargeModal");
     });
 
     // Klik na ÄŤĂ­slo -> select
@@ -19448,7 +19550,11 @@ const PRESETS = {
 };
 
 // vyÄŤistĂ­ scĂ©nu (moduly + jejich tlaÄŤĂ­tka) a nechĂˇ start button znovu â€śÄŤistĂ˝â€ť
-function clearSceneForPreset() {
+function clearSceneForPreset({ preserveTaburets = false } = {}) {
+  if (!preserveTaburets) {
+    taburetEditor?.deactivate();
+    taburets.clear();
+  }
   // odstranit moduly (odzadu, bezpeÄŤnÄ›)
   for (let i = activeModules.length - 1; i >= 0; i--) {
     const mesh = activeModules[i]?.mesh;
@@ -19641,12 +19747,42 @@ window.addEventListener("DOMContentLoaded", async () => {
   const btnPrev = document.getElementById("btnPrevStep");
   const btnNext = document.getElementById("btnNextStep");
 
+  bindTaburetDialog({
+    controller: taburets,
+    getModel: () => appState.model,
+    getFabricGroup: getAppliedFabricPriceGroup,
+    discountPrice: price => getDiscountedAmount(price).final,
+    assetUrl,
+    onChanged: () => {
+      syncTaburetLegs();
+      reapplyCurrentFabricAndPaspuleIfSelected();
+      recomputeCameraFit();
+      snapCameraToAutoGoal();
+      scheduleSummaryRecalc();
+      saveStateDebounced();
+    },
+  });
+  taburetEditor = bindTaburetEditor({
+    controller: taburets,
+    canvas: renderer.domElement,
+    camera: () => camera,
+    getFabricGroup: getAppliedFabricPriceGroup,
+    discountPrice: price => getDiscountedAmount(price).final,
+    isActive: isBuildStepActive,
+    raycastMeshes: getVisibleRaycastMeshesFromRoot,
+    onChanged: ({ priceChanged = true, immediate = false } = {}) => {
+      if (priceChanged) scheduleSummaryRecalc();
+      if (immediate) saveStateNow();
+      else saveStateDebounced();
+    },
+  });
+
   const btnStep2Continue = document.getElementById("btnStep2Continue");
   if (btnStep2Continue) {
     btnStep2Continue.addEventListener("click", async () => {
       if (btnStep2Continue.disabled) return;
 
-      await runCanonicalRebuildBeforeLeavingStep2(3);
+      if (!await runCanonicalRebuildBeforeLeavingStep2(3)) return;
 
       unlockStep(3);
       setStep(3, { push: false });
@@ -20143,8 +20279,8 @@ async function applyFabricToPaspuleByMaterialMap({
     return;
   }
 
-  for (const rec of activeModules || []) {
-    const variantId = String(rec?.name || rec?.model || rec?.mesh?.userData?.variantId || "");
+  for (const rec of [...activeModules, ...taburets.records]) {
+    const variantId = String(rec?.name || rec?.model || rec?.mesh?.userData?.variantId || rec?.mesh?.userData?.moduleName || "");
     if (!/^melbourne_/i.test(variantId)) continue;
 
     rec.mesh?.traverse((o) => {
@@ -20183,8 +20319,8 @@ async function applyFabricToPaspuleByMaterialMap({
 }
 
 function resetPaspuleMaterialToDefault() {
-  for (const rec of activeModules || []) {
-    const variantId = String(rec?.name || rec?.model || rec?.mesh?.userData?.variantId || "");
+  for (const rec of [...activeModules, ...taburets.records]) {
+    const variantId = String(rec?.name || rec?.model || rec?.mesh?.userData?.variantId || rec?.mesh?.userData?.moduleName || "");
     if (!/^melbourne_/i.test(variantId)) continue;
 
     rec.mesh?.traverse((o) => {
@@ -20258,6 +20394,8 @@ let downCandidate = null;
 let controlsDragging = false;
 let autoCamActive = false;
 let autoCamBlocked = false;
+let previousCameraPosition = null;
+let cameraFocusGlideGoal = null;
 let userViewDir = null; 
 let controlsStartedThisClick = false;
 let cameraMovedThisClick = false;
@@ -20757,7 +20895,7 @@ function getStoredPayloadTotalPrice(payload) {
     } catch (e) {}
   }
 
-  return total;
+  return total + getTaburetsTotal(payload?.taburets, modelKey, group);
 }
 
 function getDraftPriceNumber(payload, preferLive = false) {
@@ -20794,6 +20932,7 @@ function getDraftPreviewSignature(payload) {
         pos: module.pos,
         quat: module.quat,
       })),
+      taburets: payload?.taburets || [],
       fabricGroup: payload?.selections?.appliedFabricPriceGroup || "",
       fabrics: {
         cat1: getDraftFabricPreviewPart(payload?.selections?.fabricCat1),
@@ -20983,6 +21122,9 @@ function renderDraftsProfileUI() {
       : `<div class="draftThumbPlaceholder">Náhled</div>`;
 
     const moduleCount = Number(draft.moduleCount || draft.state?.modules?.length || 0);
+    const priceText = draft.state?.taburets?.length
+      ? formatCzk(getDraftPriceNumber(draft.state))
+      : draft.priceText || formatCzk(draft.price || 0);
     const metaParts = isMobile
       ? [`Uloženo ${formatDraftUpdatedAt(draft.updatedAt)}`]
       : [
@@ -20995,7 +21137,7 @@ function renderDraftsProfileUI() {
         <div class="draftThumb">${imageHtml}</div>
         <div class="draftBody">
           <div class="draftName">${escapeHtmlText(getDraftDisplayTitle(draft, isMobile))}</div>
-          <div class="draftPrice">Celkem ${escapeHtmlText(draft.priceText || formatCzk(draft.price || 0))} včetně DPH</div>
+          <div class="draftPrice">Celkem ${escapeHtmlText(priceText)} včetně DPH</div>
           <div class="draftMeta">${escapeHtmlText(metaParts.join(" · "))}</div>
         </div>
         <button class="draftDelete" type="button" data-draft-delete="${escapeHtmlText(draft.id)}" aria-label="Smazat sestavu">×</button>
@@ -21260,6 +21402,7 @@ function saveStateNow() {
       selections,
       camera: cam,
       modules,
+      taburets: taburets.snapshot(),
       sofaDims: { ...(window.__sofaDims || {}) },
       sofaDimsLayoutKey: window.__sofaDimsLayoutKey || null,
     };
@@ -21502,6 +21645,17 @@ async function loadStateFromStorage(sourceState = null) {
     }
 
     // 4) restore camera
+    if (getTaburetModel(appState.model) && Array.isArray(data.taburets) && data.taburets.length) {
+      try {
+        await taburets.add(appState.model, data.taburets, { restorePositions: true });
+        syncTaburetLegs(data.selections?.legsColor);
+        reapplyCurrentFabricAndPaspuleIfSelected();
+        scheduleSummaryRecalc();
+      } catch (error) {
+        console.warn("Uložené taburety se nepodařilo obnovit:", error);
+      }
+    }
+
     if (data.camera?.pos && data.camera?.target) {
       camera.position.fromArray(data.camera.pos);
       controls.target.fromArray(data.camera.target);
@@ -21727,6 +21881,7 @@ function focusCameraOnObject(mesh, {
 
   // âś… NOVĂ‰: jak moc zvednout smÄ›r nahoru (0 = ÄŤistÄ› zepĹ™edu)
   frontTiltY = 0.22,
+  raiseAboveNeighbors = false,
 } = {}) {
   if (!mesh || !camera || !controls) return;
 
@@ -21781,11 +21936,12 @@ function focusCameraOnObject(mesh, {
   finalDir = cameraDirectionForViewport(finalDir);
 
   // goal pozice/target
-  camGoalTarget.copy(target);
-  camGoalPos.copy(target.clone().add(finalDir.multiplyScalar(dist)));
-  autoCamActive = true;
-
-  controls.update();
+  const position = target.clone().addScaledVector(finalDir, dist);
+  const obstacles = getFurnitureCameraBounds().filter(item => item.root !== mesh);
+  setFurnitureCameraGoal(
+    raiseAboveNeighbors ? raiseObstructedModuleView(position, target, obstacles.map(item => item.box)) : position,
+    target,
+  );
 }
 
 // === helpery pro fokus: prvnĂ­ modul + vĂ˝bÄ›r konkrĂ©tnĂ­ ÄŤĂˇsti ===
@@ -21794,44 +21950,70 @@ function getFirstAddedModuleMesh() {
   return activeModules[0]?.mesh || null; // PRVNĂŤ pĹ™idanĂ˝ modul
 }
 
-function collectMeshesByKeywords(root, keywords) {
-  const out = [];
-  if (!root) return out;
-
-  const keys = keywords.map(k => String(k).toLowerCase());
-  root.traverse((o) => {
-    if (!o || !o.isMesh) return;
-    const n = (o.name || "").toLowerCase();
-    if (!n) return;
-    if (keys.some(k => n.includes(k))) out.push(o);
-  });
-
-  return out;
-}
-
-function pickMostInFrontOfModule(meshes, moduleRoot) {
-  if (!meshes?.length || !moduleRoot) return null;
-
-  // "pĹ™edek modulu" = jeho lokĂˇlnĂ­ +Z (pokud mĂˇĹˇ jinak, Ĺ™ekni a otoÄŤĂ­me)
-  const frontDir = new THREE.Vector3(0, 0, 1).applyQuaternion(moduleRoot.quaternion).normalize();
-
-  const moduleCenter = new THREE.Vector3();
-  new THREE.Box3().setFromObject(moduleRoot).getCenter(moduleCenter);
-
-  let best = null;
-  let bestScore = -Infinity;
-
-  const p = new THREE.Vector3();
-  for (const m of meshes) {
-    m.getWorldPosition(p);
-    const v = p.clone().sub(moduleCenter);
-    const score = v.dot(frontDir); // ÄŤĂ­m vÄ›tĹˇĂ­, tĂ­m vĂ­c "vpĹ™edu"
-    if (score > bestScore) {
-      bestScore = score;
-      best = m;
+function focusCameraOnVisibleLeg() {
+  const furniture = getFurnitureCameraBounds();
+  const boxes = furniture.map(item => item.box);
+  const samples = [];
+  const vertex = new THREE.Vector3();
+  for (const { root, meshes } of furniture) {
+    const front = new THREE.Vector3(0, 0, 1).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion()));
+    for (const leg of meshes.filter(mesh => isLegMeshName(mesh.name))) {
+      const bounds = new THREE.Box3().setFromObject(leg, true);
+      const center = bounds.getCenter(new THREE.Vector3());
+      const low = bounds.min.y + Math.min(0.055, (bounds.max.y - bounds.min.y) * 0.6);
+      const points = Array.from({ length: 4 }, () => ({ sum: new THREE.Vector3(), count: 0 }));
+      const attribute = leg.geometry.getAttribute("position");
+      for (let i = 0; i < attribute.count; i++) {
+        vertex.fromBufferAttribute(attribute, i).applyMatrix4(leg.matrixWorld);
+        if (vertex.y > low) continue;
+        const quadrant = Number(vertex.x > center.x) + 2 * Number(vertex.z > center.z);
+        points[quadrant].sum.add(vertex);
+        points[quadrant].count++;
+      }
+      for (const { sum, count } of points) {
+        if (!count) continue;
+        const target = sum.multiplyScalar(1 / count);
+        target.y = Math.max(0.065, target.y + 0.035);
+        samples.push({ leg, front, target, isTaburet: !!root.userData.isTaburet });
+      }
     }
   }
-  return best;
+  const raycaster = new THREE.Raycaster();
+  const up = new THREE.Vector3(0, 1, 0);
+  const distance = cameraDistanceForViewport(Math.max(1.05, scaleBottomTabCameraDistance(1.5)));
+  const eyeHeight = Math.max(0.13, distance / Math.tan(controls.maxPolarAngle - 0.005));
+  const angles = [0, -35, 35, -70, 70, -105, 105, -145, 145, 180];
+  const start = clearCameraPosition(camera.position, boxes);
+  let detour = null;
+  for (const isTaburet of [false, true]) {
+    for (const degrees of angles) {
+      for (const sample of samples) {
+        if (sample.isTaburet !== isTaburet) continue;
+        const { target, leg, front } = sample;
+        const position = target.clone().addScaledVector(front.clone().applyAxisAngle(up, THREE.MathUtils.degToRad(degrees)), distance);
+        position.y = target.y + eyeHeight;
+        if (boxes.some(box => insideCameraBox(position, box))) continue;
+        const direction = target.clone().sub(position);
+        raycaster.far = direction.length() - 0.025;
+        raycaster.set(position, direction.normalize());
+        const blocked = furniture.some(item => raycaster.ray.intersectsBox(item.box) &&
+          raycaster.intersectObjects(item.meshes.filter(mesh => mesh !== leg), false).length);
+        if (blocked) continue;
+        if (cameraPathBlocked(start, position, boxes)) {
+          detour ??= { position, target };
+          continue;
+        }
+        setFurnitureCameraGoal(position, target, { glide: true });
+        return;
+      }
+    }
+  }
+  if (detour) {
+    setFurnitureCameraGoal(detour.position, detour.target, { glide: true });
+    return;
+  }
+  const first = getFirstAddedModuleMesh();
+  if (first) focusCameraOnObject(first, { lockToModuleFront: true, raiseAboveNeighbors: true });
 }
 
 function pickRightmost(meshes) {
@@ -21974,10 +22156,21 @@ function focusCameraBehindModule(moduleMesh, opts = {}) {
   const target = center.clone();
   target.y += targetYOffset;
 
-  camGoalTarget.copy(target);
-  camGoalPos.copy(target).add(fitDir.multiplyScalar(dist));
-
-  autoCamActive = true;
+  const position = target.clone().addScaledVector(fitDir, dist);
+  if (opts.legacyHingesFraming) {
+    // Keep the original close-up distance after the old spherical clearance.
+    const sphere = new THREE.Sphere();
+    for (const { mesh } of activeModules) {
+      if (!mesh) continue;
+      new THREE.Box3().setFromObject(mesh).getBoundingSphere(sphere);
+      const offset = position.clone().sub(sphere.center);
+      const radius = sphere.radius + CAMERA_AURA;
+      if (offset.lengthSq() < radius * radius) {
+        position.copy(sphere.center).addScaledVector(offset.lengthSq() ? offset.normalize() : fitDir, radius);
+      }
+    }
+  }
+  setFurnitureCameraGoal(position, target, { glide: !!opts.legacyHingesFraming });
 }
 
 function focusCameraForBottomTab(tabKey) {
@@ -21993,6 +22186,7 @@ function focusCameraForBottomTab(tabKey) {
       lockToModuleFront: true,
       frontTiltY: 0.22,
       targetYOffset: 0.25,
+      raiseAboveNeighbors: true,
 
       /* bylo 2.25 */
       distanceMul: scaleBottomTabCameraDistance(2.25)
@@ -22001,20 +22195,7 @@ function focusCameraForBottomTab(tabKey) {
   }
 
   if (tabKey === "legs") {
-    const legMeshes = collectMeshesByKeywords(firstModule, [
-      "leg", "noha", "nohy", "foot"
-    ]);
-
-    const leg = pickMostInFrontOfModule(legMeshes, firstModule) || firstModule;
-
-    focusCameraOnObject(leg, {
-      lockToModuleFront: true,
-      frontTiltY: 0.06,
-      targetYOffset: -0.04,
-
-      /* bylo 1.9 */
-      distanceMul: scaleBottomTabCameraDistance(1.9)
-    });
+    focusCameraOnVisibleLeg();
     return;
   }
 
@@ -22123,7 +22304,8 @@ function focusCameraForBottomTab(tabKey) {
       targetYOffset: 0.10,
       upTilt: 0.16,
       sideAmount: 0.45,
-      sideSign: 1
+      sideSign: 1,
+      legacyHingesFraming: true,
     });
 
     return;
@@ -22158,6 +22340,8 @@ function snapCameraToAutoGoal() {
   // okamĹľitÄ› skoÄŤ na vypoÄŤtenĂ˝ cĂ­l (stejnĂ© mĂ­sto, kam by se to do-larpovalo)
   camera.position.copy(camGoalPos);
   controls.target.copy(camGoalTarget);
+  previousCameraPosition = null;
+  cameraFocusGlideGoal = null;
 
   controls.update();
   autoCamActive = false; // uĹľ nenĂ­ potĹ™eba dojĂ­ĹľdÄ›t
@@ -22734,7 +22918,16 @@ function _getWoodTextures(colorId) {
   return _getWoodTexSet(colorId);
 }
 
-async function applyWoodColorToAllLegs(colorId) {
+function syncTaburetLegs(savedColor) {
+  const defaults = getDefaultEquipForModel(appState.model);
+  const code = selectedLegs || defaults.legs;
+  const color = savedColor || document.getElementById("legsColorSelect")?.value || defaults.legsColor;
+  for (const record of taburets.records) record.setLegs(code);
+  if (_isMetalLegMeshName(code)) applyMetalColorToAllLegs(color, taburets.records);
+  else applyWoodColorToAllLegs(color, taburets.records);
+}
+
+async function applyWoodColorToAllLegs(colorId, records = [...activeModules, ...taburets.records]) {
   const tex = await _getWoodTextures(colorId);
 
   /*
@@ -22748,7 +22941,7 @@ async function applyWoodColorToAllLegs(colorId) {
     return;
   }
 
-  for (const rec of activeModules || []) {
+  for (const rec of records) {
     if (!rec?.mesh) continue;
 
     rec.mesh.traverse((obj) => {
@@ -22902,10 +23095,10 @@ function getMetalLegMaterial(colorId) {
   return mat;
 }
 
-function applyMetalColorToAllLegs(colorId) {
+function applyMetalColorToAllLegs(colorId, records = [...activeModules, ...taburets.records]) {
   const baseMat = getMetalLegMaterial(colorId);
 
-  for (const rec of activeModules) {
+  for (const rec of records) {
     if (!rec?.mesh) continue;
 
     rec.mesh.traverse((o) => {
@@ -23587,46 +23780,31 @@ function prefetchVariantModelsNow(variantIds, limit = 5) {
   return Promise.allSettled(jobs);
 }
 
-let cameraCollisionCheckFrame = 0;
-
-function preventCameraInsideModules() {
-  // kdyĹľ nejsou moduly, nic
-  if (!activeModules.length) return;
-  cameraCollisionCheckFrame = (cameraCollisionCheckFrame + 1) % 3;
-  if (cameraCollisionCheckFrame !== 0) return;
-
-  // aura kolem modulĹŻ (30 cm)
-  const aura = CAMERA_AURA; // 0.30
-
-  // kamera pozice
-  const camPos = camera.position;
-
-  // pro kaĹľdĂ˝ modul â€“ udÄ›lej bounding sphere a otestuj, jestli kamera nenĂ­ uvnitĹ™
-  for (const rec of activeModules) {
-    const root = rec?.mesh;
-    if (!root) continue;
-
-    // spoÄŤti bounding sphere z bbox
-    const box = new THREE.Box3().setFromObject(root);
-    const sphere = new THREE.Sphere();
-    box.getBoundingSphere(sphere);
-
-    // zvÄ›tĹˇi kouli o auru
-    sphere.radius += aura;
-
-    // test: kamera uvnitĹ™ â€žbublinyâ€ś?
-    const dist = camPos.distanceTo(sphere.center);
-
-    if (dist < sphere.radius) {
-      // posuĹ kameru pĹ™esnÄ› na okraj koule (bez vystĹ™elenĂ­)
-      const dir = camPos.clone().sub(sphere.center).normalize();
-
-      // kdyĹľ by kamera byla pĹ™esnÄ› ve stĹ™edu (fail-safe)
-      if (dir.lengthSq() < 0.000001) dir.set(0, 0, 1);
-
-      camPos.copy(sphere.center).add(dir.multiplyScalar(sphere.radius));
-    }
+function getFurnitureCameraBounds() {
+  const furniture = [];
+  const part = new THREE.Box3();
+  for (const { mesh: root } of [...activeModules, ...taburets.records]) {
+    if (!root?.visible || !root.parent) continue;
+    root.updateWorldMatrix(true, true);
+    const box = new THREE.Box3();
+    const meshes = [];
+    root.traverseVisible(object => {
+      if (!object.isMesh || object.userData.ignoreFabric || !object.geometry?.getAttribute("position")) return;
+      if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
+      box.union(part.copy(object.geometry.boundingBox).applyMatrix4(object.matrixWorld));
+      meshes.push(object);
+    });
+    if (!box.isEmpty()) furniture.push({ root, meshes, box: box.expandByScalar(CAMERA_AURA) });
   }
+  return furniture;
+}
+
+function setFurnitureCameraGoal(position, target, { glide = false } = {}) {
+  camGoalPos.copy(position);
+  camGoalTarget.copy(target);
+  cameraFocusGlideGoal = glide ? position.clone() : null;
+  autoCamBlocked = false;
+  autoCamActive = true;
 }
 
 function resetModuleHover(moduleRoot) {
@@ -25095,6 +25273,9 @@ function onPointerDown(event) {
     for (const m of activeModules) {
       if (m?.mesh) targets.push(...getVisibleRaycastMeshesFromRoot(m.mesh));
     }
+    for (const { mesh } of taburets.records) {
+      targets.push(...getVisibleRaycastMeshesFromRoot(mesh));
+    }
   }
 
   const visibleDotTargets = headrestDots.filter((d) => d && d.visible && d.parent);
@@ -25124,6 +25305,11 @@ function onPointerDown(event) {
   }
 
   const hit = hits[0].object;
+  const taburet = buildActive && event.button === 0 ? taburetEditor?.findRecord(hit) : null;
+  if (taburet) {
+    downCandidate = { type: "taburet", record: taburet, clientX: event.clientX, clientY: event.clientY };
+    return;
+  }
 
   // A) pokud je prvnĂ­ zĂˇsah BUTTON â†’ uloĹľit kandidĂˇta na "button click"
   const btnRoot = getButtonRoot(hit);
@@ -25204,6 +25390,17 @@ function onPointerUp(event) {
     return;
   }
 
+  if (downCandidate.type === "taburet") {
+    const { record } = downCandidate;
+    if (buildActive) {
+      closeActionMenu();
+      taburetEditor?.select(record);
+    }
+    downCandidate = null;
+    dragDistance = 0;
+    return;
+  }
+
   // ===== HEADREST TOGGLE =====
   if (downCandidate.type === "headrest") {
     toggleHeadrest(downCandidate.headrest);
@@ -25254,6 +25451,7 @@ function onPointerUp(event) {
 
   // ===== MODULE MENU =====
   if (downCandidate.type === "module") {
+    taburetEditor?.close();
     selectedModule = downCandidate.root;
 
     /* MOBILE FIX:
@@ -25311,6 +25509,7 @@ function onPointerUp(event) {
 }
 
 function openModulePicker(worldPos) {
+  taburetEditor?.close();
   pickerClosedManually = false;
   pendingAddPosition = worldPos.clone();
 
@@ -25511,7 +25710,7 @@ function openModulePicker(worldPos) {
 
     idsToRender.forEach((variantId) => {
       const c = getCatalog(variantId);
-      if (!c) return;
+      if (!c || /taburet/i.test(`${variantId} ${c.model}`)) return;
 
       const div = document.createElement("div");
       div.className = "moduleItem";
@@ -25824,7 +26023,8 @@ function mapWorldToSofaAxes(worldX, worldZ) {
 
 function recomputeCameraFit() {
   // vezmi jen aktuĂˇlnĂ­ moduly ve scĂ©nÄ›
-  const meshes = activeModules.map(r => r.mesh).filter(Boolean);
+  taburets.layout();
+  const meshes = [...activeModules, ...taburets.records].map(r => r.mesh).filter(Boolean);
 
   // 0 modulĹŻ => nĂˇvrat na default (a zruĹˇ pin, aby 1. modul mÄ›l zase â€śhezkĂ˝â€ť pohled)
   if (meshes.length === 0) {
@@ -25871,7 +26071,7 @@ function recomputeCameraFit() {
   // --- vzdĂˇlenost podle velikosti ---
   let fitDist;
 
-  if (isMobileCameraView()) {
+  if (isMobileCameraView() || taburets.records.length) {
     const aspect = Math.max(0.1, camera.aspect || 1);
     fitDist = cameraDistanceForViewport(
       getPerspectiveCameraFitDistanceForBox(
@@ -25880,7 +26080,7 @@ function recomputeCameraFit() {
         aspect,
         camera.fov,
         camGoalTarget,
-        CAMERA_FIT_PADDING
+        taburets.records.length ? Math.max(CAMERA_FIT_PADDING, 1.18) : CAMERA_FIT_PADDING
       )
     );
   } else {
@@ -26181,6 +26381,7 @@ async function chooseModule(name) {
     // uloĹľit transform
     const samePos = oldRoot.position.clone();
     const sameQuat = oldRoot.quaternion.clone();
+    const nearbyTaburets = taburets.captureNearbyEdges();
 
     // FIX:
     // kdyĹľ nahrazuju roh, kterĂ˝ mĂˇ JEN jedno front spojenĂ­,
@@ -26244,7 +26445,10 @@ async function chooseModule(name) {
       // dĹŻleĹľitĂ©: dalĹˇĂ­ chooseModule uĹľ NESMĂŤ jet jako replace
       replaceTarget = null;
 
-      await addVariantAttached(name, baseMesh, side);
+      const newMesh = await addVariantAttached(name, baseMesh, side);
+      const replacement = activeModules.find(record => record.mesh === newMesh);
+      taburets.restoreNearbyEdges(nearbyTaburets, oldRec, replacement);
+      saveStateDebounced();
       closePicker();
       return;
     }
@@ -26371,6 +26575,7 @@ async function chooseModule(name) {
     }
 
     // kdyĹľ OK, pokraÄŤuj normĂˇlnÄ›
+    taburets.restoreNearbyEdges(nearbyTaburets);
     await rebuildAllAddButtons();
     updateButtons();
     scheduleSummaryRecalc();
@@ -26559,10 +26764,11 @@ const controls = new OrbitControls(camera, renderer.domElement);
 // ===== CAMERA BUTTONS =====
 
 function fitCameraToScene() {
-  if (!activeModules || !activeModules.length) return;
+  const records = [...activeModules, ...taburets.records];
+  if (!records.length) return;
 
   const box = new THREE.Box3();
-  activeModules.forEach(rec => {
+  records.forEach(rec => {
     if (rec?.mesh) box.expandByObject(rec.mesh);
   });
 
@@ -26716,8 +26922,8 @@ window.visualViewport?.addEventListener("resize", updateResponsiveCameraLimits);
 // =====================================================
 //  CAMERA COLLISION (aura kolem sestavy)
 // =====================================================
-const cameraRaycaster = new THREE.Raycaster();
-const cameraDir = new THREE.Vector3();
+
+
 
 // jak daleko pĹ™ed modelem mĂˇ kamera zĹŻstat (aura)
 // 0.08 = 8 cm (mĹŻĹľeĹˇ doladit)
@@ -28339,6 +28545,8 @@ function connectModules(base, other, direction) {
 }
 
 function resetSceneState() {
+  taburetEditor?.deactivate();
+  taburets.clear();
   // zavĹ™Ă­t UI a blokery (aĹĄ ti nic "neĹľere" kliky)
   closeActionMenu();
   document.getElementById("actionMenuBlocker")?.classList.remove("active");
@@ -28472,14 +28680,8 @@ function updateButtons() {
 
 function computeTotalsFromActiveModules() {
   // Cena
-  let totalPrice = 0;
+  const totalPrice = getConfiguredTotalPrice();
 
-  for (const rec of activeModules) {
-    const upgradeKey = getUpgradeKeyForRec(rec);
-    totalPrice += getSummaryPriceForRecSafe(rec, getAppliedFabricPriceGroup(), upgradeKey);
-  }
-
-  // RozmÄ›ry sestavy z reĂˇlnĂ˝ch meshĹŻ (nejpĹ™esnÄ›jĹˇĂ­)
   const box = new THREE.Box3();
   let hasAny = false;
 
@@ -28711,7 +28913,7 @@ function updateSummaryUI() {
 
   // âś… kdyĹľ ve scĂ©nÄ› nic nenĂ­ â†’ vĹˇe na nulu a konec
   if (activeModules.length === 0) {
-    renderPriceWithDiscount(priceEl, 0);
+    renderPriceWithDiscount(priceEl, getConfiguredTotalPrice());
     refreshArmrestPriceLabels();
     widthRangeEl.textContent = "0–0 cm";
     depthRangeEl.textContent = "0–0 cm";
@@ -28719,30 +28921,7 @@ function updateSummaryUI() {
   }
 
   // ===== 1) CENA (bere potah + pĹ™Ă­platky per modul) =====
-  let sumPrice = 0;
-
-  for (const rec of activeModules) {
-    const variantId = rec?.name;
-    if (!variantId) continue;
-
-    // zjisti vybranĂ˝ pĹ™Ă­platek pro tenhle konkrĂ©tnĂ­ mesh
-    let choice = "none";
-    if (rec?.mesh) {
-      choice = extrasChoiceByModuleUuid.get(rec.mesh.uuid) || "none";
-    }
-
-    // normalizace
-    if (choice === "unset") choice = "none";
-    if (choice === "sleep") choice = "bed"; // kdyby nÄ›kde zĹŻstalo starĂ©
-
-    // pĹ™evod na upgrade key pro getModulePrice
-    const upgradeKey =
-      (choice === "bed" || choice === "bed2" || choice === "storage") ? choice : null;
-
-    sumPrice += getSummaryPriceForRecSafe(rec, getAppliedFabricPriceGroup(), upgradeKey);
-  }
-
-  renderPriceWithDiscount(priceEl, sumPrice);
+  renderPriceWithDiscount(priceEl, getConfiguredTotalPrice());
   updateFabricCategoryTabPrices();
   refreshArmrestPriceLabels();
 
@@ -30341,34 +30520,94 @@ async function createButtonInstance() {
 //  ANIMACE
 // -----------------------------------------------------
 
-function animate() {
+let cameraFlight = null;
+let stationaryCameraFrames = 0;
+let lastCameraFrameAt = performance.now();
+
+function animate(now = performance.now()) {
   requestAnimationFrame(animate);
+  const elapsed = Math.min(now - lastCameraFrameAt, 250);
+  lastCameraFrameAt = now;
 
   if (!document.getElementById("viewConfigurator")?.classList.contains("activeView")) {
+    previousCameraPosition = null;
+    cameraFlight = null;
     return;
   }
+  if (suppressPlanAnalysisDuringCanonicalRebuild) return;
 
   updateButtonHoverAnimations();
   updateHeadrestAnimations();
 
-  if (autoCamActive && !autoCamBlocked) {
-    camera.position.lerp(camGoalPos, CAMERA_LERP);
-    controls.target.lerp(camGoalTarget, CAMERA_LERP);
-
-    const donePos = camera.position.distanceTo(camGoalPos) < AUTO_EPS_POS;
-    const doneTgt = controls.target.distanceTo(camGoalTarget) < AUTO_EPS_TGT;
-
-    if (donePos && doneTgt) {
-      camera.position.copy(camGoalPos);
-      controls.target.copy(camGoalTarget);
-      autoCamActive = false; // âś… hotovo, dĂˇl uĹľ do kamery nezasahujeme
+  let boxes;
+  const flying = autoCamActive && !autoCamBlocked;
+  if (flying) {
+    if (!cameraFlight?.requested.equals(camGoalPos)) {
+      boxes = getFurnitureCameraBounds().map(item => item.box);
+      const from = clearCameraPosition(camera.position, boxes);
+      const to = clearCameraPosition(camGoalPos, boxes);
+      camera.position.copy(from);
+      cameraFlight = { requested: camGoalPos.clone() };
+      if (cameraFocusGlideGoal?.equals(camGoalPos)) {
+        const path = cameraGlide(from, to, boxes);
+        Object.assign(cameraFlight, {
+          path,
+          startTime: now,
+          duration: THREE.MathUtils.clamp(520 + path.getLength() * 170, 650, 1400),
+          startTarget: controls.target.clone(),
+        });
+      } else {
+        cameraFlight.points = cameraRoute(from, to, boxes);
+      }
     }
+    if (cameraFlight.path) {
+      const progress = THREE.MathUtils.clamp((now - cameraFlight.startTime) / cameraFlight.duration, 0, 1);
+      const ease = THREE.MathUtils.smoothstep(progress, 0, 1);
+      cameraFlight.path.getPoint(ease, camera.position);
+      controls.target.lerpVectors(cameraFlight.startTarget, camGoalTarget, ease);
+      if (progress === 1) {
+        autoCamActive = false;
+        cameraFlight = null;
+        cameraFocusGlideGoal = null;
+      }
+    } else {
+      const point = cameraFlight.points[0];
+      const ease = 1 - (1 - CAMERA_LERP) ** (Math.max(0, elapsed) * 0.06);
+      camera.position.lerp(point, ease);
+      controls.target.lerp(camGoalTarget, ease);
+      if (camera.position.distanceTo(point) < AUTO_EPS_POS) {
+        camera.position.copy(point);
+        if (cameraFlight.points.length > 1) {
+          cameraFlight.points.shift();
+        } else if (controls.target.distanceTo(camGoalTarget) < AUTO_EPS_TGT) {
+          controls.target.copy(camGoalTarget);
+          autoCamActive = false;
+          cameraFlight = null;
+        }
+      }
+    }
+  } else {
+    cameraFlight = null;
+    cameraFocusGlideGoal = null;
   }
 
-  controls.update();
-  preventCameraInsideModules();
+  if (flying) camera.lookAt(controls.target);
+  else controls.update();
+  // OrbitControls can request movement into furniture. Resolve that proposed
+  // step before rendering and keep the tangential motion along the surface.
+  const moved = !previousCameraPosition?.equals(camera.position);
+  stationaryCameraFrames = moved ? 0 : (stationaryCameraFrames + 1) % 8;
+  if (moved || stationaryCameraFrames === 0) {
+    boxes ??= getFurnitureCameraBounds().map(item => item.box);
+    const safe = slideCamera(previousCameraPosition ?? camera.position, camera.position, boxes);
+    if (!safe.equals(camera.position)) {
+      camera.position.copy(safe);
+      camera.lookAt(controls.target);
+    }
+  }
+  previousCameraPosition ??= new THREE.Vector3();
+  previousCameraPosition.copy(camera.position);
   applyOpenBottomMenuCameraFramingOffset();
-
   renderer.render(scene, camera);
 }
 
@@ -30423,6 +30662,7 @@ renderer.domElement.addEventListener("pointerleave", () => {
 // -----------------------------------------------------
 
 function clearHoverEffects() {
+  taburetEditor?.hover(null);
   const menuOpen = moduleActionMenu?.classList.contains("visible");
 
   /* MOBILE FIX:
@@ -30604,11 +30844,19 @@ function onPointerMove(event) {
     ...activeButtons.filter(b => b.mesh && b.mesh.visible && b.mesh.parent).map(b => b.mesh),
   ];
 
-  const moduleTargets = activeModules.flatMap((m) =>
+  const moduleTargets = [...activeModules, ...taburets.records].flatMap((m) =>
     m?.mesh && m.mesh.visible && m.mesh.parent ? getVisibleRaycastMeshesFromRoot(m.mesh) : []
   );
 
   const hits = raycaster.intersectObjects([...moduleTargets, ...buttonTargets], true);
+  const hoveredTaburet = hits.length && event.pointerType !== "touch"
+    ? taburetEditor?.findRecord(hits[0].object)
+    : null;
+  taburetEditor?.hover(hoveredTaburet);
+  if (hoveredTaburet) {
+    document.body.style.cursor = taburetEditor.isMoving(hoveredTaburet) ? "grab" : "pointer";
+    return;
+  }
   if (hits.length === 0) return;
 
   const hitObj = hits[0].object;

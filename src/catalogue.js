@@ -2198,6 +2198,44 @@ for (const variantId of Object.keys(modulesCatalog)) {
 
 export const moduleVariantIds = Object.keys(modulesCatalog);
 
+const TABURET_CATALOG = {
+  MENDOZA: {
+    min: 50, standardMax: 75, max: 100,
+    T: { g1: 11427, g2: 12435, g3: 13444, leather: 18653 },
+    TX: { g1: 13141, g2: 14301, g3: 15460, leather: 21451 },
+  },
+  MANILA: {
+    min: 50, standardMax: 70, max: 80,
+    T: { g1: 10475, g2: 10886, g3: 11248, leather: 16329 },
+    TX: { g1: 11523, g2: 11975, g3: 12373, leather: 17962 },
+  },
+  MELBOURNE: {
+    min: 60, standardMax: 80, max: 100,
+    T: { g1: 11427, g2: 12435, g3: 13444, leather: 18653 },
+    TX: { g1: 12570, g2: 13679, g3: 14788, leather: 20518 },
+  },
+  MANCHESTER: {
+    min: 50, standardMax: 70, max: 80,
+    T: { g1: 11545, g2: 12603, g3: 13645, leather: 18905 },
+    TX: { g1: 13276, g2: 14494, g3: 15692, leather: 21741 },
+  },
+};
+
+export function getTaburetCatalog(model) {
+  return TABURET_CATALOG[String(model || "").trim().toUpperCase()] || null;
+}
+
+export function getTaburetPriceInfo(model, dimensions, fabricGroup = "g1") {
+  const { width, depth } = dimensions || {};
+  const catalog = getTaburetCatalog(model);
+  if (!catalog || !Number.isFinite(width) || !Number.isFinite(depth)) return null;
+  const code = Math.max(width, depth) > catalog.standardMax ? "TX" : "T";
+  const group = fabricGroup === "g4" ? "leather" : fabricGroup;
+  const price = catalog[code][group] || catalog[code].g1;
+  return { code, name: code === "TX" ? "Velký taburet" : "Taburet", price,
+    standardPrice: catalog.T[group] || catalog.T.g1 };
+}
+
 export function getCatalog(id) {
   return modulesCatalog[id] || null;
 }
