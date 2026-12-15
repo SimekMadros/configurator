@@ -638,6 +638,93 @@
       </section>
     </main>
 
+    <button id="btnAddTaburet" class="taburetAdd" type="button" aria-haspopup="dialog" hidden>
+      <span aria-hidden="true">+</span> Přidat taburet
+    </button>
+
+    <dialog id="taburetDialog" class="taburetDialog" aria-labelledby="taburetTitle">
+      <form id="taburetForm" novalidate>
+        <div class="taburetDialogHeader">
+          <div>
+            <h2 id="taburetTitle">Přidat taburet</h2>
+            <p id="taburetCapacity"></p>
+          </div>
+          <img id="taburetPreview" width="82" height="82" alt="">
+        </div>
+        <div id="taburetAddControls">
+          <div class="taburetCount">
+            <span id="taburetCountLabel">Kolik taburetů přidat</span>
+            <div id="taburetCount" role="group" aria-labelledby="taburetCountLabel"></div>
+          </div>
+          <section class="taburetSizeHelp">
+            <p class="taburetDimensionRange"></p>
+            <details>
+              <summary aria-label="Jak rozměry ovlivňují cenu" title="Jak rozměry ovlivňují cenu">?</summary>
+              <p class="taburetPriceHelp"></p>
+            </details>
+          </section>
+          <div id="taburetSizes" class="taburetSizes"></div>
+          <p id="taburetAddNotice" class="taburetNotice" role="status"></p>
+        </div>
+        <div id="taburetError" role="status"></div>
+        <div class="taburetActions">
+          <button type="button" data-close-taburet>Zavřít</button>
+          <button type="submit">Přidat do sestavy</button>
+        </div>
+      </form>
+    </dialog>
+
+    <aside id="taburetEditor" class="taburetEditor" aria-labelledby="taburetEditorTitle" hidden>
+      <header class="taburetEditorHeader">
+        <button type="button" class="taburetEditorGrip" aria-label="Přesunout panel tažením nebo šipkami" title="Přetáhnout panel">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" />
+          </svg>
+        </button>
+        <div>
+          <h2 id="taburetEditorTitle">Taburet</h2>
+          <p id="taburetSelectedSize"></p>
+        </div>
+        <button type="button" class="taburetEditorClose" data-taburet-close aria-label="Zavřít výběr taburetu">×</button>
+      </header>
+      <div id="taburetSceneActions" class="taburetSceneActions">
+        <button type="button" data-taburet-move>Přesunout</button>
+        <button type="button" data-taburet-resize>Upravit rozměry</button>
+        <button type="button" data-taburet-remove>Odstranit</button>
+      </div>
+      <form id="taburetDimensionFields" class="taburetDimensionFields" hidden>
+        <section class="taburetSizeHelp">
+          <p class="taburetDimensionRange"></p>
+          <details>
+            <summary aria-label="Jak rozměry ovlivňují cenu" title="Jak rozměry ovlivňují cenu">?</summary>
+            <p class="taburetPriceHelp"></p>
+          </details>
+        </section>
+        <div>
+          <label for="taburetEditWidth">Šířka (cm)</label>
+          <input type="range" min="50" max="100" step="1" value="70" data-axis="width" aria-label="Šířka v centimetrech">
+          <input id="taburetEditWidth" type="number" min="50" max="100" step="1" value="70" data-axis="width" required>
+        </div>
+        <div>
+          <label for="taburetEditDepth">Hloubka (cm)</label>
+          <input type="range" min="50" max="100" step="1" value="70" data-axis="depth" aria-label="Hloubka v centimetrech">
+          <input id="taburetEditDepth" type="number" min="50" max="100" step="1" value="70" data-axis="depth" required>
+        </div>
+        <p id="taburetEditPrice" class="taburetPrice" aria-live="polite"></p>
+        <p id="taburetEditNotice" class="taburetNotice" role="status"></p>
+      </form>
+      <p id="taburetMoveHint" hidden>Chyťte taburet a táhněte ho po podlaze. Tažením vedle něj otočíte kamerou.</p>
+      <p id="taburetEditorMessage" role="status"></p>
+      <div id="taburetEditFooter" class="taburetEditFooter" hidden>
+        <button type="button" data-taburet-cancel>Zrušit změny</button>
+        <button type="button" data-taburet-done>Hotovo</button>
+      </div>
+    </aside>
+    <div id="taburetUndo" class="taburetUndo" hidden>
+      <span role="status">Taburet odebrán.</span>
+      <button type="button">Zpět</button>
+    </div>
+
     <button id="btnStep2Continue" class="step2ContinueBtn hidden" type="button" disabled>
       Pokračovat
     </button>

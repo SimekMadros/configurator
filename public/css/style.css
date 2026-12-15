@@ -1041,6 +1041,247 @@ html.is-first-landing-boot .landingBootOverlay{
   filter: grayscale(0.15);
 }
 
+.taburetAdd{
+  position: fixed;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 2005;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 22px;
+  border: 1px solid #252423;
+  border-radius: 999px;
+  background: #fff;
+  color: #242321;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+
+.taburetAdd[hidden]{display: none}
+.taburetAdd:hover{background: #f3efe9}
+.taburetAdd span{font-size: 23px; line-height: 1}
+
+.taburetDialog,
+.taburetDialog *{box-sizing:border-box}
+
+.taburetDialog{
+  width: min(490px, calc(100vw - 28px));
+  max-height: min(87dvh, 690px);
+  margin: auto;
+  padding: clamp(16px,4vw,25px);
+  overflow: auto;
+  border: 1px solid #ded9d1;
+  border-radius: 20px;
+  background: #fff;
+  color: #242321;
+  box-shadow: 0 18px 70px #17151240;
+}
+
+.taburetDialog::backdrop{background: #201b185c}
+.taburetDialogHeader{display:flex; align-items:center; justify-content:space-between; gap:14px; padding-bottom:14px; border-bottom:1px solid #e4e9eb}
+.taburetDialogHeader h2{margin:0 0 7px; font-size:24px}
+.taburetDialogHeader p{display:inline-block; margin:0; padding:5px 9px; border-radius:7px; background:#e9f4f7; color:#265565; font-size:13px; font-weight:650}
+.taburetDialogHeader img{object-fit:contain; border-radius:12px}
+.taburetDialog label{display:grid; gap:5px; min-width:0; font-weight:650; font-size:13px}
+.taburetDialog .taburetCount{display:flex; justify-content:space-between; align-items:center; gap:8px; margin:12px 0 5px; font-size:14px; font-weight:650}
+#taburetCount{
+  --count-button:40px;
+  --count-gap:3px;
+  --count-offset:calc(var(--taburet-count-index,0) * (var(--count-button) + var(--count-gap)));
+  position:relative; isolation:isolate; display:flex; gap:var(--count-gap); padding:3px;
+  border:1px solid #dce5e8; border-radius:12px; background:#f0f5f6;
+}
+#taburetCount::before,#taburetCount::after{
+  content:""; position:absolute; inset-block-start:3px; inset-inline-start:3px;
+  height:var(--count-button); border-radius:8px; pointer-events:none;
+}
+#taburetCount::before{
+  z-index:1; width:var(--count-button); background:#237790;
+  transform:translateX(var(--count-offset)); transition:transform 220ms cubic-bezier(.22,.75,.3,1);
+}
+#taburetCount::after{
+  width:calc(var(--count-offset) + var(--count-button)); background:#d5ecf1;
+  transition:width 220ms cubic-bezier(.22,.75,.3,1);
+}
+#taburetCount button{
+  position:relative; z-index:2; min-width:var(--count-button); min-height:var(--count-button);
+  padding:0; border:0; border-radius:8px; background:transparent; color:#265565; font:inherit; cursor:pointer;
+}
+#taburetCount button:not([aria-pressed="true"]):hover{background:#23779013}
+#taburetCount button[aria-pressed="true"]{color:#fff}
+@media (prefers-reduced-motion: reduce){
+  #taburetCount::before,#taburetCount::after{transition:none}
+}
+.taburetDialog select,.taburetDialog input{width:100%; min-width:0; min-height:40px; padding:6px 10px; border:1px solid #cbd6da; border-radius:9px; background:#fff; color:inherit; font:inherit}
+.taburetDialog :is(input,select,button):focus-visible{outline:2px solid #237790; outline-offset:2px}
+.taburetSizes{display:grid; gap:8px}
+.taburetSizes fieldset{display:grid; grid-template-columns:1fr 1fr; gap:12px; min-width:0; margin:0; padding:8px 12px 12px; background:#f7f9fa; border:1px solid #e2e8eb; border-radius:12px}
+.taburetSizes legend{padding:0 5px; font-weight:700; font-size:14px}
+.taburetValue{position:relative; display:block}
+.taburetValue input{padding-inline-end:62px; font-variant-numeric:tabular-nums}
+.taburetValue input::-webkit-inner-spin-button{appearance:none}
+.taburetValue input{appearance:textfield}
+.taburetValue > span{position:absolute; inset-inline-end:11px; top:50%; transform:translateY(-50%); color:#53636b; pointer-events:none; font-weight:500}
+.taburetValueStepper{
+  position:absolute; inset-inline-end:34px; inset-block:4px; display:grid;
+  grid-template-rows:1fr 1fr; border-radius:5px;
+}
+.taburetValueStepper button{
+  display:grid; place-items:center; width:20px; padding:0; border:0;
+  border-radius:4px; background:transparent; color:#53636b; cursor:pointer;
+  touch-action:none; user-select:none;
+}
+.taburetValueStepper:hover,.taburetValueStepper:focus-within{background:#edf5f7}
+.taburetValueStepper button:active:not(:disabled){color:#176980}
+.taburetValueStepper button:focus-visible{outline-offset:0; z-index:1}
+.taburetValueStepper button:disabled{opacity:.35; cursor:default}
+.taburetValueStepper button::before{
+  content:""; width:4px; height:4px; border:solid currentColor; border-width:1.5px 1.5px 0 0;
+}
+.taburetValueStepper button[data-size-step="up"]::before{transform:translateY(1px) rotate(-45deg)}
+.taburetValueStepper button[data-size-step="down"]::before{transform:translateY(-1px) rotate(135deg)}
+.taburetSizeHelp{display:grid; grid-template-columns:1fr auto; align-items:center; gap:5px 10px; margin:4px 0 15px}
+.taburetDimensionFields .taburetSizeHelp{margin:0}
+.taburetDimensionRange{margin:0; font-size:13px; color:#53636b}
+.taburetSizeHelp details{display:contents}
+.taburetSizeHelp summary{
+  display:grid; place-items:center; width:30px; height:30px; list-style:none;
+  border:1px solid #cbd6da; border-radius:50%; color:#265565; font-size:14px; font-weight:700; cursor:pointer;
+}
+.taburetSizeHelp summary::-webkit-details-marker{display:none}
+.taburetSizeHelp summary:hover,.taburetSizeHelp details[open] summary{background:#e9f4f7}
+.taburetSizeHelp summary:focus-visible{outline:2px solid #237790; outline-offset:2px}
+.taburetPriceHelp{grid-column:1/-1; margin:0; padding:9px 10px; border-radius:8px; background:#f0f5f6; color:#36545e; font-size:13px; line-height:1.45}
+.taburetSizeHelp details:not([open]) .taburetPriceHelp{display:none}
+.taburetPrice{
+  grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:4px 10px; margin:0; padding:7px 9px; border-radius:8px;
+  background:#e9f4f7; color:#265565; font-size:13px; font-weight:650;
+}
+.taburetPrice strong{border-radius:4px; font-variant-numeric:tabular-nums; white-space:nowrap}
+.taburetPrice:empty{display:none}
+.taburetNotice{margin:8px 0 0; padding:7px 9px; border-radius:8px; background:#edf6f8; color:#265565; font-size:13px}
+.taburetNotice:empty{display:none}
+[id="taburetEditNotice"]{margin:0}
+#taburetError:not(:empty){margin:10px 0; color:#92221c}
+.taburetActions{display:flex; flex-wrap:wrap; gap:10px; justify-content:flex-end; margin-top:14px}
+.taburetActions button{min-height:44px; padding:0 14px; border:1px solid #c9c4bd; border-radius:20px; background:#fff; font:inherit; font-weight:700; cursor:pointer}
+.taburetActions button[type="submit"]{background:var(--primary); color:var(--primaryText); border-color:transparent}
+.taburetActions button:disabled{opacity:.55; cursor:wait}
+
+@media (max-width: 700px){
+  .taburetAdd{left:auto; right:10px; top:calc(145px + env(safe-area-inset-top, 0px)); bottom:auto; transform:none; padding:0 12px; min-height:46px; font-size:14px}
+}
+
+.taburetEditor,
+.taburetEditor *{box-sizing:border-box}
+.taburetEditor{
+  position:fixed;
+  z-index:2006;
+  top:155px;
+  right:clamp(18px, 7vw, 128px);
+  width:min(315px, calc(100vw - 28px));
+  max-width:calc(100vw - var(--taburet-panel-min-x, 10px) - 10px);
+  max-height:calc(100dvh - 180px);
+  overflow:auto;
+  padding:15px;
+  background:#fff;
+  color:#242321;
+  border:1px solid #ded9d1;
+  border-radius:17px;
+  box-shadow:var(--shadow);
+}
+.taburetEditor [hidden],
+.taburetEditor[hidden],
+.taburetUndo[hidden]{display:none}
+.taburetEditor.is-detached{right:auto; bottom:auto; max-height:calc(100dvh - var(--taburet-panel-min-y, 10px) - 10px)}
+.taburetEditorHeader{display:flex; align-items:flex-start; justify-content:space-between; gap:10px}
+.taburetEditorHeader h2{margin:0; font-size:19px}
+.taburetEditorHeader p{margin:4px 0 0; font-size:13px; color:#5c5752}
+.taburetEditor button,
+.taburetUndo button{min-height:40px; padding:0 10px; border:1px solid #d5d0ca; border-radius:20px; background:#fff; color:inherit; font:inherit; font-size:13px; font-weight:700; cursor:pointer}
+.taburetEditor button:hover{background:#f3efe9}
+.taburetEditor .taburetEditorClose{min-width:40px; font-size:23px}
+.taburetEditor .taburetEditorGrip{
+  display:grid; place-items:center; flex:none; width:40px; min-height:40px;
+  padding:0; border:1px solid #cbdce1; border-radius:10px;
+  background:#edf5f7; color:#265565; cursor:grab; touch-action:none; user-select:none;
+}
+.taburetEditor .taburetEditorGrip:hover,.taburetEditor .taburetEditorGrip:active{background:#d5ecf1}
+.taburetEditor .taburetEditorGrip:active{cursor:grabbing}
+.taburetEditorGrip:focus-visible{outline:2px solid #237790; outline-offset:2px}
+.taburetEditorHeader > div{flex:1}
+.taburetSceneActions,
+.taburetEditFooter{display:flex; flex-wrap:wrap; gap:6px; margin-top:12px}
+.taburetEditor button[data-taburet-remove]{color:#8e2c26}
+.taburetEditor button[data-taburet-done]{background:var(--primary); color:var(--primaryText); border-color:transparent}
+.taburetDimensionFields{display:grid; gap:14px; margin-top:16px}
+.taburetDimensionFields > div{display:grid; grid-template-columns:minmax(0,1fr) 66px; gap:4px 12px; align-items:center}
+.taburetDimensionFields label{grid-column:1/-1; font-weight:700; font-size:13px}
+.taburetDimensionFields input{min-width:0; width:100%; margin:0}
+.taburetDimensionFields input[type="range"]{
+  --taburet-range-track:linear-gradient(to right,#237790 var(--taburet-range-fill,40%),#e2e8eb var(--taburet-range-fill,40%));
+  appearance:none;
+  height:44px;
+  padding:0;
+  border:0;
+  border-radius:10px;
+  background:transparent;
+  cursor:pointer;
+}
+.taburetDimensionFields input[type="range"]::-webkit-slider-runnable-track{
+  height:6px; border-radius:999px; background:var(--taburet-range-track);
+}
+.taburetDimensionFields input[type="range"]::-moz-range-track{
+  height:6px; border-radius:999px; background:var(--taburet-range-track);
+}
+.taburetDimensionFields input[type="range"]::-webkit-slider-thumb{
+  appearance:none; width:22px; height:22px; margin-top:-8px;
+  border:2px solid #237790; border-radius:50%; background:#fff; box-shadow:0 2px 6px #163c4526;
+}
+.taburetDimensionFields input[type="range"]::-moz-range-thumb{
+  box-sizing:border-box; width:22px; height:22px;
+  border:2px solid #237790; border-radius:50%; background:#fff; box-shadow:0 2px 6px #163c4526;
+}
+.taburetDimensionFields input[type="range"]:active::-webkit-slider-thumb{background:#e2f4f9}
+.taburetDimensionFields input[type="range"]:active::-moz-range-thumb{background:#e2f4f9}
+.taburetDimensionFields input[type="number"]{
+  min-height:42px; padding:6px 8px; border:1px solid #cbd6da; border-radius:10px;
+  background:#f7f9fa; color:inherit; font:inherit; font-variant-numeric:tabular-nums; text-align:center;
+}
+.taburetDimensionFields input:focus-visible{outline:2px solid #237790; outline-offset:2px}
+#taburetEditorMessage:empty{display:none}
+#taburetEditorMessage, #taburetMoveHint{margin:10px 0 0; font-size:13px; line-height:1.45}
+#taburetEditorMessage{color:#92221c}
+.taburetUndo{
+  position:fixed;
+  z-index:2015;
+  left:50%;
+  bottom:84px;
+  transform:translateX(-50%);
+  display:flex;
+  align-items:center;
+  gap:12px;
+  padding:6px 8px 6px 14px;
+  border-radius:24px;
+  background:#302c28;
+  color:#fff;
+  white-space:nowrap;
+}
+.taburetUndo button{min-height:34px; background:var(--primary); border-color:transparent; color:var(--primaryText)}
+
+@media (max-width:700px){
+  .taburetEditor{top:auto; right:10px; bottom:calc(148px + var(--mobile-safe-bottom, 0px)); max-height:calc(100dvh - 265px); padding:12px}
+  .taburetUndo{bottom:calc(150px + var(--mobile-safe-bottom, 0px))}
+}
+
 /* ===== MADROS CLEAN THEME (LANDING LIKE JECH) ===== */
 :root{
   --bar: #2f2f2f;

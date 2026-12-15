@@ -351,7 +351,7 @@ async function applyMaterials(root, { repeat = 3 } = {}) {
 // =====================================================
 // CAMERA FIT (bez globální proměnné dist → žádný "dist is not defined")
 // =====================================================
-function fitCameraToObject(obj3d, padding = 1) {
+function fitCameraToObject(obj3d, padding = 1, taburet = false) {
   // 1) bbox v aktuální pozici
   const box = new THREE.Box3().setFromObject(obj3d);
   const size = new THREE.Vector3();
@@ -373,7 +373,9 @@ function fitCameraToObject(obj3d, padding = 1) {
   box2.getBoundingSphere(sphere);
 
   // 4) pevný směr kamery (trochu víc shora než doteď – Manila look)
-  const DIR = new THREE.Vector3(0, 0.28, 1).normalize();
+  const DIR = taburet
+    ? new THREE.Vector3(0.56, 0.54, 1).normalize()
+    : new THREE.Vector3(0, 0.28, 1).normalize();
 
   // 5) míříme na "střed sedačky" (lehce níž než půlka výšky)
   const target = new THREE.Vector3(0, size2.y * 0.42, 0);
@@ -650,6 +652,23 @@ function getPaddingForModel(glbUrl = "") {
 // - druhý parametr opts je VOLITELNÝ
 // - když nic neposíláš, dá default Clara 01 + repeat 3 (jako v appce)
 // =====================================================
+function enforceTaburetConfig(root, model) {
+  const legs = { manila: "n7", mendoza: "n8", melbourne: "n9", manchester: "n21" };
+  const leg = legs[model];
+  const hidden = [];
+  let foundLeg = false;
+  root.traverse(object => {
+    const name = object.name.toLowerCase();
+    if (isLegName(name)) {
+      if (name === leg || name === `legs_${leg}`) foundLeg = true;
+      else hidden.push(object);
+    }
+    if (/^seat_[234]x[234]$/.test(name) && name !== "seat_3x3") hidden.push(object);
+  });
+  if (!foundLeg) throw new Error(`Pro náhled ${model} chybí nohy ${leg}.`);
+  hidden.forEach(object => object.removeFromParent());
+}
+
 window.__renderThumb = async function (glbUrl, opts = {}) {
   const { repeat = 3 } = opts;
   window.__thumbCurrentGlbUrl = glbUrl;
@@ -669,8 +688,11 @@ window.__renderThumb = async function (glbUrl, opts = {}) {
   const root = gltf.scene;
 
   const glbLower = String(glbUrl || "").toLowerCase();
+  const taburet = /\/(manila|mendoza|melbourne|manchester)_taburet\.glb$/i.exec(glbLower);
 
-  if (glbLower.includes("/melbourne/")) {
+  if (taburet) {
+    enforceTaburetConfig(root, taburet[1]);
+  } else if (glbLower.includes("/melbourne/")) {
     enforceMelbourneBaseConfig(root);
   } else if (glbLower.includes("/manila/")) {
     enforceManilaBaseConfig(root);
@@ -692,7 +714,7 @@ window.__renderThumb = async function (glbUrl, opts = {}) {
 
   shadowCatcher.position.y = 0.0005;
 
-  fitCameraToObject(root, getPaddingForModel(glbUrl));
+  fitCameraToObject(root, taburet ? 1.05 : getPaddingForModel(glbUrl), Boolean(taburet));
 
   // pár framů na “dosednutí” shaderů/textur
   renderer.render(scene, camera);
